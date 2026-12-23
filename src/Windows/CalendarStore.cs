@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows.Media;
+using Microsoft.Data.Sqlite;
+using Rectangle = System.Drawing.Rectangle;
+
+namespace Calendar;
+
+internal record DesktopSettings(int Transparency = 65, bool Locked = true, string? Monitor = null, Rectangle Bounds = default);
+
+internal sealed class CalendarStore : IDisposable
+{
+    private readonly SqliteConnection connection;
+    private long revision;
+
+    static CalendarStore() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
+
+    public CalendarStore(string path)
+    {
+        if (path != ":memory:") Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path, Pooling = false, DefaultTimeout = 2, ForeignKeys = true
+        }.ToString());
+        try
+        {
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "PRAGMA user_version";
+            var version = (long)command.ExecuteScalar()!;
+            if (version == 0)
+            {
+                command.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table'";
+                if ((long)command.ExecuteScalar()! != 0) throw new InvalidDataException("该文件不是本程序创建的日历数据库。");
+                command.CommandText = """
+                    CREATE TABLE days(day TEXT PRIMARY KEY, background TEXT);
+                    CREATE TABLE lines(day TEXT REFERENCES days(day) ON DELETE CASCADE, position INTEGER,
+                        id TEXT NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL, ink TEXT, frequency INTEGER NOT NULL,
+                        moved_from TEXT, PRIMARY KEY(day,position), UNIQUE(day,id));
+                    CREATE TABLE rules(position INTEGER PRIMARY KEY, start_day TEXT NOT NULL, end_day TEXT,
+                        id TEXT NOT NULL, title TEXT NOT NULL, ink TEXT, frequency INTEGER NOT NULL);
+                    CREATE TABLE skipped(day TEXT, id TEXT, PRIMARY KEY(day,id));
+                    CREATE TABLE desktop(id INTEGER PRIMARY KEY CHECK(id=1), transparency INTEGER NOT NULL,
+                        locked INTEGER NOT NULL, monitor TEXT, x INTEGER, y INTEGER, width INTEGER, height INTEGER);
+                    CREATE TABLE changes(revision INTEGER NOT NULL);
+                    INSERT INTO changes VALUES(0);
+                    PRAGMA user_version=1;
+                    """;
+                command.ExecuteNonQuery();
+            }
+            else if (version != 1) throw new InvalidDataException($"无法读取数据库版本 {version}，请使用匹配的日历版本。");
+            transaction.Commit();
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    public void Dispose() => connection.Dispose();
+
+    private static string Date(DateTime day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static DateTime DayAt(SqliteDataReader row, int i) =>
+        DateTime.ParseExact(row.GetString(i), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static Color? ColorAt(SqliteDataReader row, int i) =>
+        row.IsDBNull(i) ? null : (Color)ColorConverter.ConvertFromString(row.GetString(i));
+
+    private static void Execute(SqliteCommand command, string sql, params object?[] values)
+    {
+        command.CommandText = sql;
+        command.Parameters.Clear();
+        for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue($"@p{i}", values[i] ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    public DesktopSettings ReadSettings()
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT transparency,locked,monitor,x,y,width,height FROM desktop WHERE id=1";
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return new();
+        return new(row.GetInt32(0), row.GetBoolean(1), row.IsDBNull(2) ? null : row.GetString(2),
+            new Rectangle(row.GetInt32(3), row.GetInt32(4), row.GetInt32(5), row.GetInt32(6)));
+    }
+
+    public void WriteSettings(DesktopSettings settings)
+    {
+        using var command = connection.CreateCommand();
+        var bounds = settings.Bounds;
+        Execute(command, "INSERT OR REPLACE INTO desktop VALUES(1,@p0,@p1,@p2,@p3,@p4,@p5,@p6)",
+            settings.Transparency, settings.Locked, settings.Monitor, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+    }
+
+    public Planner.State Load()
+    {
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT revision FROM changes";
+        revision = (long)command.ExecuteScalar()!;
+        var days = new Dictionary<DateTime, Day>();
+        var rules = new List<Planner.Series>();
+        var skipped = new HashSet<(DateTime, Guid)>();
+        command.CommandText = """
+            SELECT d.day,d.background,l.id,l.title,l.done,l.ink,l.frequency,l.moved_from
+            FROM days d LEFT JOIN lines l ON d.day=l.day ORDER BY d.day,l.position
+            """;
+        using (var row = command.ExecuteReader())
+        {
+            var lines = new List<Entry>();
+            DateTime? current = null;
+            Color? background = null;
+            while (row.Read())
+            {
+                var day = DayAt(row, 0);
+                if (current != day)
+                {
+                    if (current.HasValue) days[current.Value] = new(lines.ToArray(), background);
+                    lines.Clear();
+                    current = day;
+                    background = ColorAt(row, 1);
+                }
+                if (!row.IsDBNull(2)) lines.Add(new Entry(row.GetString(3), row.GetBoolean(4), ColorAt(row, 5), (Repeat)row.GetInt32(6))
+                    { Id = row.GetGuid(2), MovedFromSeries = row.IsDBNull(7) ? null : row.GetGuid(7) });
+            }
+            if (current.HasValue) days[current.Value] = new(lines.ToArray(), background);
+        }
+        command.CommandText = "SELECT start_day,end_day,id,title,ink,frequency FROM rules ORDER BY position";
+        using (var row = command.ExecuteReader())
+            while (row.Read()) rules.Add(new(DayAt(row, 0), row.IsDBNull(1) ? null : DayAt(row, 1),
+                new Entry(row.GetString(3), false, ColorAt(row, 4), (Repeat)row.GetInt32(5)) { Id = row.GetGuid(2) }));
+        command.CommandText = "SELECT day,id FROM skipped";
+        using (var row = command.ExecuteReader())
+            while (row.Read()) skipped.Add((DayAt(row, 0), row.GetGuid(1)));
+        transaction.Commit();
+        return new(days, rules, skipped);
+    }
+
+    public void Write(Planner.State before, Planner.State after)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "UPDATE changes SET revision=revision+1 WHERE revision=@version";
+        command.Parameters.AddWithValue("@version", revision);
+        if (command.ExecuteNonQuery() != 1) throw new InvalidDataException("数据已被其他程序修改，请保留草稿内容并重新打开日历。");
+
+        foreach (var date in before.Days.Keys.Union(after.Days.Keys))
+        {
+            var day = after.Days.GetValueOrDefault(date);
+            if (ReferenceEquals(day, before.Days.GetValueOrDefault(date))) continue;
+            string key = Date(date);
+            Execute(command, "DELETE FROM days WHERE day=@p0", key);
+            if (day == null || (day.Lines.Length == 0 && day.Background == null)) continue;
+            Execute(command, "INSERT INTO days VALUES(@p0,@p1)", key, day.Background?.ToString());
+            for (int i = 0; i < day.Lines.Length; i++)
+            {
+                var line = day.Lines[i];
+                Execute(command, "INSERT INTO lines VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7)", key, i,
+                    line.Id, line.Title, line.Done, line.Ink?.ToString(), (int)line.Repeat, line.MovedFromSeries);
+            }
+        }
+        if (!before.Rules.SequenceEqual(after.Rules))
+        {
+            Execute(command, "DELETE FROM rules");
+            for (int i = 0; i < after.Rules.Count; i++)
+            {
+                var rule = after.Rules[i];
+                var task = rule.Template;
+                Execute(command, "INSERT INTO rules VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)", i, Date(rule.Start),
+                    rule.End.HasValue ? Date(rule.End.Value) : null, task.Id, task.Title, task.Ink?.ToString(), (int)task.Repeat);
+            }
+        }
+        foreach (var (date, id) in before.Skipped.Except(after.Skipped))
+            Execute(command, "DELETE FROM skipped WHERE day=@p0 AND id=@p1", Date(date), id);
+        foreach (var (date, id) in after.Skipped.Except(before.Skipped))
+            Execute(command, "INSERT INTO skipped VALUES(@p0,@p1)", Date(date), id);
+        transaction.Commit();
+        revision++;
+    }
+}

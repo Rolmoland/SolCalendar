@@ -1,0 +1,16 @@
+.tools/
+**/bin/
+**/obj/
+.vs/
+dist/
+*.db
+*.db-*
+*.sqlite*
+*.user
+src/Android/.gradle/
+src/Android/.kotlin/
+src/Android/build/
+src/Android/local.properties
+*.jks
+*.keystore
+FEATURES.md

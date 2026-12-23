@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/panel"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
+    android:background="#DB172427" android:paddingHorizontal="6dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical">
+        <TextView android:id="@+id/date" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+            android:paddingStart="10dp" android:gravity="center_vertical" android:textSize="16sp" android:textStyle="bold" android:maxLines="1"/>
+        <TextView android:id="@+id/add" android:layout_width="48dp" android:layout_height="match_parent" android:gravity="center"
+            android:text="＋" android:textSize="24sp" android:contentDescription="添加任务"/>
+        <TextView android:id="@+id/refresh" android:layout_width="48dp" android:layout_height="match_parent" android:gravity="center"
+            android:text="↻" android:textSize="24sp" android:contentDescription="本地刷新"/>
+    </LinearLayout>
+    <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center" android:text="今天还没有任务" android:textSize="14sp" android:visibility="gone"/>
+    <ListView android:id="@+id/tasks" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:divider="#24FFFFFF" android:dividerHeight="1dp"/>
+</LinearLayout>
