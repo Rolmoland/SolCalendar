@@ -95,13 +95,10 @@ public partial class DayEditor : Window
 
     private bool TrySave()
     {
-        var lines = draft.Lines.ToList();
-        if (lines.Count > 0 && lines[^1].Id == placeholder && lines[^1].Blank)
-            lines.RemoveAt(lines.Count - 1);
         var scopes = new Dictionary<Guid, Scope>();
         foreach (var row in original.Lines.Where(r => r.Repeat != Repeat.None))
         {
-            var changed = lines.FirstOrDefault(x => x.Id == row.Id && !x.Blank);
+            var changed = draft.Lines.FirstOrDefault(x => x.Id == row.Id && !x.Blank);
             if (changed != null && changed with { Done = row.Done } == row) continue;
             prompting = true;
             var scope = PickScope(row, changed == null, changed?.Repeat != row.Repeat || changed.Plan != row.Plan);
@@ -109,9 +106,8 @@ public partial class DayEditor : Window
             if (scope == null) { Activate(); Input.Focus(); return false; }
             scopes[row.Id] = scope.Value;
         }
-        var saved = draft with { Lines = lines.Select(x => x.Blank ? new Entry("") { Id = x.Id } : x).ToArray() };
         prompting = true;
-        bool success = Program.TryWrite(() => planner.Save(date, saved, scopes));
+        bool success = Program.TryWrite(() => planner.Save(date, draft, scopes));
         prompting = false;
         if (!success) { Activate(); Input.Focus(); return false; }
         closing = true;

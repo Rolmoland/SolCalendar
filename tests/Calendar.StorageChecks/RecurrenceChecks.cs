@@ -77,9 +77,9 @@ internal static class RecurrenceChecks
         Check(p.Undo(), "Stop today undo failed");
         var plain = new Entry("普通");
         p.Save(today, new([plain, new Entry("") { Id = history.Id }]), new() { [history.Id] = Scope.One });
-        var blank = p.Read(today).Lines[1];
-        Check(blank.Blank && blank.Id != history.Id, "Cleared row kept series identity");
-        p.Save(today, new([plain, blank with { Title = "新任务" }]), []);
+        Check(p.Read(today).Lines.SequenceEqual([plain]) && p.Read(today.AddDays(1)).Lines.Single().Id == history.Id,
+            "Cleared recurring row left a gap or deleted future tasks");
+        p.Save(today, new([plain, new("新任务")]), []);
         p.Move(today, 1, yesterday, 0);
         Check(p.Read(yesterday).Lines.Length == 2 && p.Read(today).Lines.SequenceEqual([plain]), "Reused blank aliased old series");
         var list = new StackPanel();

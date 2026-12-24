@@ -3,7 +3,7 @@
  UseLayoutRounding="True" Focusable="True" TextOptions.TextFormattingMode="Display">
  <UserControl.Resources>
   <Style TargetType="Button">
-   <Setter Property="Foreground" Value="White"/>
+   <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
    <Setter Property="Background" Value="Transparent"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Height" Value="31"/>
@@ -24,18 +24,19 @@
    <DockPanel Background="Transparent" x:Name="Header" Margin="15,0,9,0">
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
      <TextBlock Text="背景透明度" VerticalAlignment="Center" FontSize="12"/>
-     <Slider x:Name="Transparency" Width="96" Margin="8,0,4,0" VerticalAlignment="Center" Maximum="100"
+     <Slider x:Name="Transparency" Width="78" Margin="8,0,4,0" VerticalAlignment="Center" Maximum="100"
         IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" TickFrequency="1" AutomationProperties.Name="背景透明度"/>
      <TextBlock x:Name="Percent" Width="40" VerticalAlignment="Center" FontSize="12"/>
      <Button ToolTip="上个月" FontFamily="Segoe MDL2 Assets" Content="&#xE76B;" Click="Previous"/>
      <Button Content="今天" Background="#22FFFFFF" Click="Today"/>
      <Button ToolTip="下个月" FontFamily="Segoe MDL2 Assets" Content="&#xE76C;" Click="Next"/>
      <Button x:Name="LockButton" FontFamily="Segoe MDL2 Assets" Margin="8,0,0,0" Click="ToggleLock"/>
+     <Button ToolTip="设置" AutomationProperties.Name="设置" FontFamily="Segoe MDL2 Assets" Content="&#xE713;" Click="OpenSettings"/>
     </StackPanel>
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+    <DockPanel VerticalAlignment="Center">
      <TextBlock x:Name="Title" FontSize="21" FontWeight="SemiBold"/>
-     <TextBlock x:Name="Progress" Margin="18,0,0,0" VerticalAlignment="Center" Foreground="#A6EAD8"/>
-    </StackPanel>
+     <TextBlock x:Name="Progress" Margin="12,0,4,0" VerticalAlignment="Center" Foreground="#A6EAD8" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
    </DockPanel>
    <UniformGrid x:Name="Weekdays" Grid.Row="1" Columns="7"/>
    <UniformGrid x:Name="Days" Grid.Row="2" Columns="7" Rows="6"/>

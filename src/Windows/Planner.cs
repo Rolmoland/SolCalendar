@@ -25,7 +25,11 @@ internal record Entry(string Title, bool Done = false, Color? Ink = null, Repeat
         : Ink is Color color ? new SolidColorBrush(color) : paper ? Brushes.Black : Brushes.White;
 }
 
-internal record Day(Entry[] Lines, Color? Background = null);
+internal record Day(Entry[] Lines, Color? Background = null)
+{
+    public Day WithoutBlankLines() => Lines.Any(line => line.Blank)
+        ? this with { Lines = Lines.Where(line => !line.Blank).ToArray() } : this;
+}
 
 internal sealed class Planner
 {
@@ -66,22 +70,49 @@ internal sealed class Planner
     {
         this.store = store;
         state = store.Load();
+        // Older versions persisted blank rows. Normalize them before creating any undo history.
+        State? cleaned = null;
+        foreach (var (date, day) in state.Days)
+        {
+            var compact = day.WithoutBlankLines();
+            if (ReferenceEquals(day, compact)) continue;
+            cleaned ??= state.Copy();
+            cleaned.Days[date] = compact;
+        }
+        if (cleaned != null)
+        {
+            store.Write(state, cleaned);
+            state = cleaned;
+        }
     }
 
     public DateTime AnchorFor(Entry task, DateTime date) => series.FirstOrDefault(s =>
         s.Template.Id == task.SeriesId && s.Start <= date && !(s.End < date))?.Anchor ?? date;
 
     public Day Read(DateTime date)
+        => Read(state, date);
+
+    internal static Day Read(State snapshot, DateTime date)
     {
-        var day = days.GetValueOrDefault(date) ?? new Day([]);
-        var lines = day.Lines.SkipWhile(line => line.Blank).ToList();
-        foreach (var rule in series)
+        var day = snapshot.Days.GetValueOrDefault(date) ?? new Day([]);
+        var lines = day.Lines.ToList();
+        foreach (var rule in snapshot.Rules)
         {
             var task = rule.Template;
-            if (rule.Occurs(date) && !skipped.Contains((date, task.Id)) && lines.All(x => x.Id != task.Id))
+            if (rule.Occurs(date) && !snapshot.Skipped.Contains((date, task.Id)) && lines.All(x => x.Id != task.Id))
                 lines.Add(task);
         }
         return day with { Lines = lines.ToArray() };
+    }
+
+    internal Backup Snapshot() => Backup.Create(state, store.ReadSettings());
+
+    internal void Restore(Backup backup)
+    {
+        var replacement = backup.ToState();
+        store.Write(state, replacement, backup.Desktop);
+        state = replacement;
+        history.Clear();
     }
 
     public bool Undo()
@@ -131,8 +162,7 @@ internal sealed class Planner
 
     public void Save(DateTime date, Day draft, Dictionary<Guid, Scope> scopes)
     {
-        if (draft.Lines.Length > 0 && draft.Lines[0].Blank)
-            draft = draft with { Lines = draft.Lines.SkipWhile(line => line.Blank).ToArray() };
+        draft = draft.WithoutBlankLines();
         var old = Read(date);
         if (draft.Background == old.Background && old.Lines.SequenceEqual(draft.Lines)) return;
         Commit(() => Apply(date, old, draft, scopes));
@@ -143,7 +173,7 @@ internal sealed class Planner
         days[date] = draft;
         foreach (var previous in old.Lines.Where(x => x.Repeat != Repeat.None))
         {
-            var next = draft.Lines.FirstOrDefault(x => x.Id == previous.Id && !x.Blank);
+            var next = draft.Lines.FirstOrDefault(x => x.Id == previous.Id);
             var id = previous.SeriesId;
             var scope = scopes.GetValueOrDefault(previous.Id);
             if (scope == Scope.One)
@@ -188,20 +218,15 @@ internal sealed class Planner
             if (next?.Repeat == Repeat.None) Detach(date, next);
             foreach (var (key, day) in days.ToArray())
             {
-                if (key < start || !day.Lines.Any(x => x.SeriesId == id && !x.Blank)) continue;
-                var lines = day.Lines.Where(x => x.SeriesId != id || x.Blank ||
+                if (key < start || !day.Lines.Any(x => x.SeriesId == id)) continue;
+                var lines = day.Lines.Where(x => x.SeriesId != id ||
                     (next != null && next.Repeat != Repeat.None && (x.MovedFromSeries != null || !frequencyChanged ||
                         series.Any(s => s.Template.Id == id && s.Occurs(key)))))
-                    .Select(x => x.SeriesId == id && !x.Blank ? Update(x) : x).ToArray();
+                    .Select(x => x.SeriesId == id ? Update(x) : x).ToArray();
                 if (!lines.SequenceEqual(day.Lines)) days[key] = day with { Lines = lines };
             }
         }
-        // A cleared recurring row can remain as whitespace, but no longer owns the series ID.
-        var cleared = old.Lines.Where(x => x.Repeat != Repeat.None).Select(x => x.Id).ToHashSet();
-        if (days[date].Lines.Any(x => x.Blank && cleared.Contains(x.Id)))
-            days[date] = days[date] with { Lines = days[date].Lines.Select(x =>
-                x.Blank && cleared.Contains(x.Id) ? new Entry("") : x).ToArray() };
-        foreach (var row in draft.Lines.Where(x => x.Repeat != Repeat.None && !x.Blank))
+        foreach (var row in draft.Lines.Where(x => x.Repeat != Repeat.None))
         {
             if (!old.Lines.Any(x => x.Id == row.Id && x.Repeat != Repeat.None))
             {

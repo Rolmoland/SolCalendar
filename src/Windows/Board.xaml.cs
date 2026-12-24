@@ -21,19 +21,17 @@ public partial class Board : UserControl
     internal event Action<bool>? DragStarted;
     internal event Action? DragMoved;
     internal event Action? SettingsChanged;
+    internal event Action? SettingsRequested;
+    internal Appearance Look { get; private set; } = new();
+    private bool applying;
     internal int TransparencyPercent => (int)Transparency.Value;
 
     internal Board(CalendarStore store, DesktopSettings settings)
     {
         planner = new Planner(store);
         InitializeComponent();
-        foreach (char day in "一二三四五六日")
-            Weekdays.Children.Add(new TextBlock { Text = "周" + day, Foreground = Brushes.Gainsboro,
-                HorizontalAlignment = HorizontalAlignment.Center });
         SetLocked(settings.Locked);
-        Transparency.Value = settings.Transparency;
-        ApplyTransparency();
-        Transparency.ValueChanged += (_, _) => { ApplyTransparency(); SettingsChanged?.Invoke(); };
+        Transparency.ValueChanged += (_, _) => { ApplyTransparency(); if (!applying) SettingsChanged?.Invoke(); };
         WireDrag(Header, false);
         WireDrag(Grip, true);
         PreviewMouseDown += (_, _) => { if (!Transparency.IsMouseOver) Focus(); };
@@ -46,14 +44,33 @@ public partial class Board : UserControl
             month = first.AddDays(20);
             Draw();
         };
-        ShowMonth(DateTime.Today);
+        ApplyLook(settings.Style, settings.Transparency);
+    }
+
+    private void OpenSettings(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+
+    internal void ApplyLook(Appearance look, int transparency)
+    {
+        applying = true;
+        bool realign = Look.Sunday != look.Sunday;
+        bool redraw = Look with { Fade = look.Fade, Background = look.Background } != look;
+        Look = look;
+        Transparency.Value = transparency;
+        ApplyTransparency();
+        applying = false;
+        if (month == default) ShowMonth(DateTime.Today);
+        else if (realign) ShowMonth(month);
+        else if (redraw) Draw();
     }
 
     private void ApplyTransparency()
     {
         // A zero-alpha pixel in a layered HWND passes mouse clicks through to Explorer.
         byte alpha = (byte)Math.Max(1, Math.Round(255 * (100 - TransparencyPercent) / 100.0));
-        Surface.Background = new SolidColorBrush(Color.FromArgb(alpha, 27, 36, 39));
+        var bg = Look.Background ?? Color.FromRgb(27, 36, 39);
+        Surface.Opacity = 1 - Look.Fade / 100d;
+        bg.A = Math.Max(alpha, (byte)Math.Ceiling(1 / Surface.Opacity));
+        Surface.Background = new SolidColorBrush(bg);
         Percent.Text = $"{TransparencyPercent}%";
     }
 
@@ -88,7 +105,7 @@ public partial class Board : UserControl
     internal void ShowMonth(DateTime date)
     {
         month = new DateTime(date.Year, date.Month, 1);
-        first = month.AddDays(-((int)month.DayOfWeek + 6) % 7);
+        first = month.AddDays(-((int)month.DayOfWeek + (Look.Sunday ? 0 : 6)) % 7);
         Draw();
     }
 
@@ -97,6 +114,12 @@ public partial class Board : UserControl
     private void Draw()
     {
         selected = null;
+        Foreground = Look.Text is Color text ? new SolidColorBrush(text) : Brushes.White;
+        Brush grid = Look.Grid is Color line ? new SolidColorBrush(line) : Line;
+        Surface.BorderBrush = grid;
+        Weekdays.Children.Clear();
+        foreach (char day in Look.Sunday ? "日一二三四五六" : "一二三四五六日")
+            Weekdays.Children.Add(new TextBlock { Text = "周" + day, Opacity = 0.85, HorizontalAlignment = HorizontalAlignment.Center });
         Title.Text = month.ToString("yyyy年 M月");
         Days.Children.Clear();
         for (int i = 0; i < 42; i++)
@@ -104,10 +127,10 @@ public partial class Board : UserControl
             DateTime date = first.AddDays(i);
             bool today = date == DateTime.Today;
             var content = new DockPanel();
-            var number = new TextBlock { Text = date.Day.ToString(), FontSize = 14,
-                Foreground = today ? Mint : date.Month == month.Month ? Brushes.White : Brushes.DarkGray,
+            var number = new TextBlock { Text = date.Day.ToString(), FontSize = Look.DateSize,
+                Foreground = today ? Mint : Foreground, Opacity = today || date.Month == month.Month ? 1 : 0.62,
                 FontWeight = today ? FontWeights.Bold : FontWeights.Normal, Margin = new Thickness(6, 2, 0, 2) };
-            if (today) number.Text += "  今天";
+            if (today && Look.DateSize <= 20) number.Text += " 今天";
             DockPanel.SetDock(number, Dock.Top);
             content.Children.Add(number);
             var day = planner.Read(date);
@@ -116,7 +139,7 @@ public partial class Board : UserControl
                 content.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
             else content.Children.Add(list);
-            var cell = new Border { Child = content, BorderBrush = today ? Mint : Line,
+            var cell = new Border { Child = content, BorderBrush = today ? Mint : grid,
                 BorderThickness = today ? new Thickness(1) : new Thickness(0, 1, 1, 0),
                 Background = day.Background is Color color ? new SolidColorBrush(color) { Opacity = 0.46 }
                     : today ? new SolidColorBrush(Color.FromArgb(29, 89, 228, 185)) : Brushes.Transparent };
@@ -124,8 +147,8 @@ public partial class Board : UserControl
             {
                 var task = day.Lines[index];
                 list.Children.Add(new TextBlock { Tag = index, Text = (task.Repeat == Repeat.None ? "" : "↻ ") + task.Title,
-                    ToolTip = task.Blank ? null : task.Title, FontSize = 13, MinHeight = 19, Margin = new Thickness(6, 1, 3, 2),
-                    Foreground = task.Foreground(false), TextDecorations = task.Done ? TextDecorations.Strikethrough : null,
+                    ToolTip = task.Blank ? null : task.Title, FontSize = Look.TaskSize, MinHeight = Look.TaskSize + 6, Margin = new Thickness(6, 0, 3, Look.Spacing),
+                    Foreground = task.Done || task.Ink != null ? task.Foreground(false) : Foreground, TextDecorations = task.Done ? TextDecorations.Strikethrough : null,
                     TextTrimming = TextTrimming.CharacterEllipsis, Background = Brushes.Transparent });
             }
             WireCell(cell, date, list);
@@ -133,6 +156,7 @@ public partial class Board : UserControl
         }
         var tasks = planner.Read(DateTime.Today).Lines.Where(x => !x.Blank).ToArray();
         Progress.Text = $"今日完成  {tasks.Count(x => x.Done)} / {tasks.Length}";
+        Progress.ToolTip = Progress.Text;
     }
 
     private void WireCell(Border cell, DateTime date, StackPanel list)
@@ -229,6 +253,17 @@ public partial class Board : UserControl
     }
 
     internal bool CommitEditor() => editor?.Commit() ?? true;
+
+    internal Backup Snapshot() => planner.Snapshot();
+
+    internal void Restore(Backup backup)
+    {
+        planner.Restore(backup);
+        clipboard = null;
+        SetLocked(backup.Desktop.Locked);
+        ApplyLook(backup.Desktop.Style, backup.Desktop.Transparency);
+        Draw();
+    }
 
     private void Copy(DateTime date, int index, bool cut)
     {

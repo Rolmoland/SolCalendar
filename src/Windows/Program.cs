@@ -30,6 +30,9 @@ internal sealed class Program : Application
     private Point start;
     private bool resizing;
     private DateTime today = DateTime.Today;
+    private SettingsDialog? settingsDialog;
+    private BackupDialog? backupDialog;
+    private static readonly Backups Archives = new(Path.Combine(AppContext.BaseDirectory, "Data", "Backups"));
 
     [STAThread]
     private static void Main()
@@ -41,7 +44,7 @@ internal sealed class Program : Application
         var path = Path.Combine(AppContext.BaseDirectory, "Data", "Calendar.db");
         try
         {
-            using var database = new CalendarStore(path);
+            using var database = new CalendarStore(path, Archives);
             new Program(database).Run();
         }
         catch (Exception error)
@@ -72,6 +75,7 @@ internal sealed class Program : Application
         preferred = settings.Bounds;
         monitor = settings.Monitor;
         board.SettingsChanged += ScheduleSettings;
+        board.SettingsRequested += OpenSettings;
         settingsDelay.Tick += (_, _) => SaveSettings();
         ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
         tray.Icon = SystemIcons.Application;
@@ -79,6 +83,8 @@ internal sealed class Program : Application
         tray.MouseUp += (_, e) =>
         {
             if (e.Button != Forms.MouseButtons.Right) return;
+            if (backupDialog != null) { backupDialog.Activate(); return; }
+            if (settingsDialog != null) { settingsDialog.Activate(); return; }
             var menu = new System.Windows.Controls.ContextMenu();
             void Add(string title, Action command)
             {
@@ -86,6 +92,8 @@ internal sealed class Program : Application
                 item.Click += (_, _) => command();
                 menu.Items.Add(item);
             }
+            Add("设置", OpenSettings);
+            Add("备份与恢复", OpenBackups);
             Add("回到今天", () => board.ShowMonth(DateTime.Today));
             Add(board.Locked ? "解锁位置" : "锁定位置", () => board.SetLocked(!board.Locked));
             Add("恢复默认位置", () => { ResetPosition(); Place(); ScheduleSettings(); });
@@ -110,7 +118,7 @@ internal sealed class Program : Application
         };
         SystemEvents.DisplaySettingsChanged += ScreensChanged;
         Startup += (_, _) => { Attach(); watch.Start(); };
-        SessionEnding += (_, e) => e.Cancel = !board.CommitEditor() || !SaveSettings();
+        SessionEnding += (_, e) => e.Cancel = !board.CommitEditor() || (settingsDialog == null && !SaveSettings());
         Exit += (_, _) =>
         {
             SystemEvents.DisplaySettingsChanged -= ScreensChanged;
@@ -122,6 +130,7 @@ internal sealed class Program : Application
 
     private void ScheduleSettings()
     {
+        if (settingsDialog != null) return;
         settingsDelay.Stop();
         settingsDelay.Start();
     }
@@ -129,7 +138,103 @@ internal sealed class Program : Application
     private bool SaveSettings()
     {
         settingsDelay.Stop();
-        return TryWrite(() => store.WriteSettings(new(board.TransparencyPercent, board.Locked, monitor, preferred)));
+        return TryWrite(() => store.WriteSettings(CurrentSettings()));
+    }
+
+    private DesktopSettings CurrentSettings() => new(board.TransparencyPercent, board.Locked, monitor, preferred) { Style = board.Look };
+
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "SolCalendar.Desktop";
+    private static string StartupCommand => $"\"{Environment.ProcessPath}\"";
+
+    private static void SetStartup(string? command)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (command == null) key.DeleteValue(RunName, false);
+        else key.SetValue(RunName, command);
+    }
+
+    private void OpenSettings()
+    {
+        if (settingsDialog != null) { settingsDialog.Activate(); return; }
+        if (!board.CommitEditor() || !SaveSettings()) return;
+        string? prior;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            prior = key?.GetValue(RunName) as string;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            Forms.MessageBox.Show(error.Message, "无法读取登录启动设置");
+            return;
+        }
+        bool enabled = string.Equals(prior, StartupCommand, StringComparison.OrdinalIgnoreCase);
+        settingsDialog = new SettingsDialog(board, CurrentSettings(), enabled, (settings, startup) =>
+        {
+            if (settings.Monitor != monitor)
+            {
+                var screen = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == settings.Monitor);
+                if (screen == null) { Forms.MessageBox.Show("显示器已断开，请重新打开设置。", "桌面日历"); return false; }
+                var work = screen.WorkingArea;
+                var source = Forms.Screen.FromRectangle(area).WorkingArea;
+                double scale = Scale(work) / Scale(source);
+                var bounds = new Rectangle(work.Left + (int)((area.Left - source.Left) * scale), work.Top + (int)((area.Top - source.Top) * scale),
+                    (int)(area.Width * scale), (int)(area.Height * scale));
+                settings = settings with { Bounds = Fit(bounds, work) };
+            }
+            try
+            {
+                if (startup != enabled)
+                {
+                    if (startup && StartupCommand.Length > 260) throw new IOException("程序路径过长，请移至较短的目录后再开启。");
+                    SetStartup(startup ? StartupCommand : null);
+                }
+                if (!TryWrite(() => store.WriteSettings(settings)))
+                {
+                    if (startup != enabled) SetStartup(prior);
+                    return false;
+                }
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                Forms.MessageBox.Show(error.Message, "无法更新登录启动设置");
+                return false;
+            }
+            preferred = settings.Bounds;
+            monitor = settings.Monitor;
+            board.SetLocked(settings.Locked);
+            RestorePosition();
+            Place();
+            return true;
+        });
+        board.IsHitTestVisible = false;
+        bool openBackups;
+        try
+        {
+            settingsDialog.ShowDialog();
+            openBackups = settingsDialog.OpenBackups;
+        }
+        finally { board.IsHitTestVisible = true; settingsDialog = null; }
+        if (openBackups) OpenBackups();
+    }
+
+    private void OpenBackups()
+    {
+        if (!board.CommitEditor() || !SaveSettings()) return;
+        backupDialog = new BackupDialog(Archives, board.Snapshot, store.PendingPhoneRestore, backup =>
+        {
+            if (!TryWrite(() => board.Restore(backup))) return false;
+            preferred = backup.Desktop.Bounds;
+            monitor = backup.Desktop.Monitor;
+            if (preferred.IsEmpty) ResetPosition();
+            else RestorePosition();
+            Place();
+            return true;
+        });
+        board.IsHitTestVisible = false;
+        try { backupDialog.ShowDialog(); }
+        finally { board.IsHitTestVisible = true; backupDialog = null; }
     }
 
     private void Attach()
@@ -207,9 +312,18 @@ internal sealed class Program : Application
         RefreshIcons();
     });
 
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint handle, int type, out uint x, out uint y);
+
+    private double Scale(Rectangle work)
+    {
+        var handle = MonitorFromPoint(work.Location, 2);
+        return GetDpiForMonitor(handle, 0, out uint dpi, out _) == 0 ? dpi / 96d : Desktop.GetDpiForWindow(host?.Handle ?? parent) / 96d;
+    }
+
     private Rectangle Fit(Rectangle rect, Rectangle work)
     {
-        double scale = Desktop.GetDpiForWindow(host?.Handle ?? parent) / 96d;
+        double scale = Scale(work);
         rect.Width = Math.Min(work.Width, Math.Max(rect.Width, (int)(650 * scale)));
         rect.Height = Math.Min(work.Height, Math.Max(rect.Height, (int)(480 * scale)));
         rect.X = Math.Clamp(rect.X, work.Left, work.Right - rect.Width);

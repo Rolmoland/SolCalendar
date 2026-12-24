@@ -9,17 +9,25 @@ using Rectangle = System.Drawing.Rectangle;
 
 namespace Calendar;
 
-internal record DesktopSettings(int Transparency = 65, bool Locked = true, string? Monitor = null, Rectangle Bounds = default);
+internal record Appearance(int DateSize = 14, int TaskSize = 13, int Spacing = 3, bool Sunday = false,
+    int Fade = 0, Color? Text = null, Color? Grid = null, Color? Background = null);
+
+internal record DesktopSettings(int Transparency = 65, bool Locked = true, string? Monitor = null, Rectangle Bounds = default)
+{
+    public Appearance Style { get; init; } = new();
+}
 
 internal sealed class CalendarStore : IDisposable
 {
     private readonly SqliteConnection connection;
     private long revision;
+    private readonly Backups? backups;
 
     static CalendarStore() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
 
-    public CalendarStore(string path)
+    public CalendarStore(string path, Backups? backups = null)
     {
+        this.backups = backups;
         if (path != ":memory:") Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = path, Pooling = false, DefaultTimeout = 2, ForeignKeys = true
@@ -52,7 +60,8 @@ internal sealed class CalendarStore : IDisposable
                     """;
                 command.ExecuteNonQuery();
             }
-            else if (version is not (1 or 2)) throw new InvalidDataException($"无法读取数据库版本 {version}，请使用匹配的日历版本。");
+            // PC-3 preview databases share the v2 task schema. Leave their extra table untouched.
+            else if (version is not (1 or 2 or 3)) throw new InvalidDataException($"无法读取数据库版本 {version}，请使用匹配的日历版本。");
             if (version < 2)
             {
                 command.CommandText = """
@@ -68,6 +77,12 @@ internal sealed class CalendarStore : IDisposable
                     """;
                 command.ExecuteNonQuery();
             }
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS restore_status(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), date_size INTEGER,
+                    task_size INTEGER, spacing INTEGER, sunday INTEGER, fade INTEGER, text_color TEXT, grid_color TEXT, background TEXT);
+                """;
+            command.ExecuteNonQuery();
             transaction.Commit();
         }
         catch
@@ -95,22 +110,52 @@ internal sealed class CalendarStore : IDisposable
         command.ExecuteNonQuery();
     }
 
-    public DesktopSettings ReadSettings()
+    public bool PendingPhoneRestore
+    {
+        get
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT pending FROM restore_status WHERE id=1";
+            return command.ExecuteScalar() is 1L;
+        }
+    }
+
+    public DesktopSettings ReadSettings(SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT transparency,locked,monitor,x,y,width,height FROM desktop WHERE id=1";
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT transparency,locked,monitor,x,y,width,height,date_size,task_size,spacing,sunday,fade,text_color,grid_color,background
+            FROM desktop LEFT JOIN appearance USING(id) WHERE desktop.id=1
+            """;
         using var row = command.ExecuteReader();
         if (!row.Read()) return new();
         return new(row.GetInt32(0), row.GetBoolean(1), row.IsDBNull(2) ? null : row.GetString(2),
-            new Rectangle(row.GetInt32(3), row.GetInt32(4), row.GetInt32(5), row.GetInt32(6)));
+            new Rectangle(row.GetInt32(3), row.GetInt32(4), row.GetInt32(5), row.GetInt32(6)))
+        {
+            Style = row.IsDBNull(7) ? new() : new(row.GetInt32(7), row.GetInt32(8), row.GetInt32(9),
+                row.GetBoolean(10), row.GetInt32(11), ColorAt(row, 12), ColorAt(row, 13), ColorAt(row, 14))
+        };
     }
 
     public void WriteSettings(DesktopSettings settings)
     {
+        using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        WriteSettings(command, settings);
+        transaction.Commit();
+    }
+
+    private static void WriteSettings(SqliteCommand command, DesktopSettings settings)
+    {
         var bounds = settings.Bounds;
         Execute(command, "INSERT OR REPLACE INTO desktop VALUES(1,@p0,@p1,@p2,@p3,@p4,@p5,@p6)",
             settings.Transparency, settings.Locked, settings.Monitor, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        var style = settings.Style;
+        Execute(command, "INSERT OR REPLACE INTO appearance VALUES(1,@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7)",
+            style.DateSize, style.TaskSize, style.Spacing, style.Sunday, style.Fade,
+            style.Text?.ToString(), style.Grid?.ToString(), style.Background?.ToString());
     }
 
     public Planner.State Load()
@@ -159,7 +204,7 @@ internal sealed class CalendarStore : IDisposable
         return new(days, rules, skipped);
     }
 
-    public void Write(Planner.State before, Planner.State after)
+    public void Write(Planner.State before, Planner.State after, DesktopSettings? restore = null)
     {
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
@@ -167,6 +212,16 @@ internal sealed class CalendarStore : IDisposable
         command.CommandText = "UPDATE changes SET revision=revision+1 WHERE revision=@version";
         command.Parameters.AddWithValue("@version", revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidDataException("数据已被其他程序修改，请保留草稿内容并重新打开日历。");
+
+        Backup Snapshot() => Backup.Create(before, ReadSettings(transaction));
+        backups?.Daily(DateTime.Today, Snapshot);
+        if (restore != null)
+        {
+            if (backups == null) throw new InvalidDataException("未配置恢复前备份目录。");
+            backups.BeforeRestore(Snapshot());
+            WriteSettings(command, restore);
+            Execute(command, "INSERT OR REPLACE INTO restore_status VALUES(1,1)");
+        }
 
         foreach (var date in before.Days.Keys.Union(after.Days.Keys))
         {
