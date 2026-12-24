@@ -11,6 +11,12 @@ internal static class Desktop
     [DllImport("user32", CharSet = CharSet.Unicode)]
     private static extern nint FindWindowEx(nint parent, nint after, string name, string? title = null);
     [DllImport("user32")] private static extern bool ScreenToClient(nint hwnd, ref Point p);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
+    internal static Rectangle Bounds(nint hwnd, Rectangle fallback) =>
+        GetWindowRect(hwnd, out var r) && r.Right > r.Left && r.Bottom > r.Top
+            ? Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) : fallback;
     [DllImport("user32")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")] private static extern bool SetWindowPos(nint h, nint after, int x, int y, int w, int height, uint flags);
     [DllImport("user32")] private static extern int SetWindowRgn(nint h, nint region, bool redraw);
@@ -68,11 +74,12 @@ internal static class Desktop
     internal static void PositionEditor(nint hwnd, int x, int y, int width, int height) =>
         SetWindowPos(hwnd, 0, x, y, width, height, 0x14);
 
-    internal static void Place(nint hwnd, nint parent, Rectangle area, List<Rectangle> icons)
+    internal static void Place(nint hwnd, nint parent, Rectangle area, List<Rectangle> icons, bool moveOnly = false)
     {
         var point = area.Location;
         ScreenToClient(parent, ref point);
-        SetWindowPos(hwnd, 0, point.X, point.Y, area.Width, area.Height, 0x50); // Show without activation.
+        const uint showWithoutActivation = 0x50, noSize = 0x01;
+        SetWindowPos(hwnd, 0, point.X, point.Y, area.Width, area.Height, showWithoutActivation | (moveOnly ? noSize : 0));
         if (!icons.Exists(area.IntersectsWith))
         {
             SetWindowRgn(hwnd, 0, true);

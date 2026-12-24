@@ -79,8 +79,9 @@ public partial class Board : UserControl
         element.MouseLeftButtonDown += (_, e) =>
         {
             if (Locked || Transparency.IsMouseOver) return;
-            element.CaptureMouse();
+            // CaptureMouse can dispatch a synchronous move before it returns.
             DragStarted?.Invoke(resize);
+            element.CaptureMouse();
             e.Handled = true;
         };
         element.MouseMove += (_, _) => { if (element.IsMouseCaptured) DragMoved?.Invoke(); };

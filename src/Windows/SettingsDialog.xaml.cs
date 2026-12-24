@@ -101,7 +101,7 @@ public partial class SettingsDialog : Window
         if (style != initial.Style || Glass.Value != initial.Transparency || Locked.IsChecked != initial.Locked ||
             Monitor.SelectedIndex != originalMonitor || AutoStart.IsChecked != originalStartup)
         {
-            var action = MessageBox.Show(this, "继续前保存本次设置？", "桌面日历设置", MessageBoxButton.YesNoCancel,
+            var action = MessageBox.Show(this, "继续前保存本次设置？", Title, MessageBoxButton.YesNoCancel,
                 MessageBoxImage.Question, MessageBoxResult.Cancel);
             if (action == MessageBoxResult.Cancel) return;
             if (action == MessageBoxResult.Yes)

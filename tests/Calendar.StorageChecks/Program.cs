@@ -1,5 +1,7 @@
 using System.IO;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using Rectangle = System.Drawing.Rectangle;
 using System.Windows.Media;
 using Calendar;
 using Microsoft.Data.Sqlite;
@@ -14,6 +16,7 @@ internal static class StorageChecks
     [STAThread]
     static void Main(string[] args)
     {
+        CheckMove();
         RecurrenceChecks.Run();
         CheckAppearance();
         CheckBlankLines();
@@ -132,6 +135,23 @@ internal static class StorageChecks
         Check(fresh.Input.Document.Blocks.Count == 1 && !store.Load().Days.ContainsKey(date.AddDays(1)), "Whitespace-only day not empty");
         fresh.Close();
         Console.WriteLine("PASS: legacy cleanup, draft blanks, commit, reopen, desktop, caret and whitespace-only day");
+    }
+
+    private static void CheckMove()
+    {
+        using var parent = new HwndSource(new HwndSourceParameters("Hidden test", 1400, 900) { WindowStyle = 0 });
+        using var child = new HwndSource(new HwndSourceParameters("SolCalendar", 1100, 700)
+            { ParentWindow = parent.Handle, WindowStyle = 0x40000000 });
+        var custom = new Rectangle(20, 30, 887, 593);
+        Desktop.Place(child.Handle, parent.Handle, custom, []);
+        Check(Desktop.Bounds(child.Handle, default) == custom, "Resize failed");
+        var work = new Rectangle(0, 0, 1400, 900);
+        var moved = Program.ClampPosition(new Rectangle(900, 600, custom.Width, custom.Height), work);
+        Check(moved.Right == work.Right && moved.Bottom == work.Bottom && moved.Size == custom.Size, "Move changed size at edge");
+        Desktop.Place(child.Handle, parent.Handle, new Rectangle(moved.Location, new System.Drawing.Size(1100, 700)), [], moveOnly: true);
+        Check(Desktop.Bounds(child.Handle, default) == moved, "Native move restored stale size");
+        Check(Program.ClampPosition(moved, new Rectangle(-800, 0, 800, 550)).Size == custom.Size, "Move resized on a second display");
+        Console.WriteLine("PASS: custom window size survives native move and edge clamping");
     }
 
     private static void CheckAppearance()

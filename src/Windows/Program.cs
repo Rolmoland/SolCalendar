@@ -61,7 +61,7 @@ internal sealed class Program : Application
         }
         catch (Exception error)
         {
-            Forms.MessageBox.Show($"日历运行失败。\n{path}\n{error.Message}", "桌面日历", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+            Forms.MessageBox.Show($"日历运行失败。\n{path}\n{error.Message}", "SolCalendar", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
         }
     }
 
@@ -71,7 +71,7 @@ internal sealed class Program : Application
         catch (Exception error) when (error is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
             Forms.MessageBox.Show($"本次修改未保存，请检查数据目录权限和剩余空间后重试。\n{error.Message}",
-                "桌面日历", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Warning);
+                "SolCalendar", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Warning);
             return false;
         }
     }
@@ -90,8 +90,9 @@ internal sealed class Program : Application
         board.SettingsRequested += OpenSettings;
         settingsDelay.Tick += (_, _) => SaveSettings();
         ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
-        tray.Icon = SystemIcons.Application;
-        tray.Text = "桌面日历";
+        var appIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        tray.Icon = appIcon ?? SystemIcons.Application;
+        tray.Text = "SolCalendar";
         tray.MouseUp += (_, e) =>
         {
             if (e.Button != Forms.MouseButtons.Right) return;
@@ -115,7 +116,12 @@ internal sealed class Program : Application
         };
         tray.Visible = true;
         tray.DoubleClick += (_, _) => board.ShowMonth(DateTime.Today);
-        board.DragStarted += resize => { resizing = resize; start = Forms.Cursor.Position; original = area; };
+        board.DragStarted += resize =>
+        {
+            resizing = resize;
+            start = Forms.Cursor.Position;
+            original = Desktop.Bounds(host!.Handle, area);
+        };
         board.DragMoved += Drag;
         callback = OnIconEvent;
         iconDelay.Tick += (_, _) => { iconDelay.Stop(); RefreshIcons(); };
@@ -136,6 +142,7 @@ internal sealed class Program : Application
             SystemEvents.DisplaySettingsChanged -= ScreensChanged;
             if (hook != 0) Desktop.UnhookWinEvent(hook);
             tray.Dispose();
+            appIcon?.Dispose();
             host?.Dispose();
         };
     }
@@ -187,7 +194,7 @@ internal sealed class Program : Application
             if (settings.Monitor != monitor)
             {
                 var screen = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == settings.Monitor);
-                if (screen == null) { Forms.MessageBox.Show("显示器已断开，请重新打开设置。", "桌面日历"); return false; }
+                if (screen == null) { Forms.MessageBox.Show("显示器已断开，请重新打开设置。", "SolCalendar"); return false; }
                 var work = screen.WorkingArea;
                 var source = Forms.Screen.FromRectangle(area).WorkingArea;
                 double scale = Scale(work) / Scale(source);
@@ -269,7 +276,7 @@ internal sealed class Program : Application
         ReadIcons();
         if (preferred.IsEmpty) ResetPosition();
         else if (area.IsEmpty) RestorePosition();
-        var options = new HwndSourceParameters("Calendar.Phase1", area.Width, area.Height)
+        var options = new HwndSourceParameters("SolCalendar", area.Width, area.Height)
         {
             ParentWindow = parent, WindowStyle = 0x44000000, // WS_CHILD | WS_CLIPSIBLINGS
             UsesPerPixelTransparency = true
@@ -345,8 +352,13 @@ internal sealed class Program : Application
         double scale = Scale(work);
         rect.Width = Math.Min(work.Width, Math.Max(rect.Width, (int)(650 * scale)));
         rect.Height = Math.Min(work.Height, Math.Max(rect.Height, (int)(480 * scale)));
-        rect.X = Math.Clamp(rect.X, work.Left, work.Right - rect.Width);
-        rect.Y = Math.Clamp(rect.Y, work.Top, work.Bottom - rect.Height);
+        return ClampPosition(rect, work);
+    }
+
+    internal static Rectangle ClampPosition(Rectangle rect, Rectangle work)
+    {
+        rect.X = Math.Clamp(rect.X, work.Left, Math.Max(work.Left, work.Right - rect.Width));
+        rect.Y = Math.Clamp(rect.Y, work.Top, Math.Max(work.Top, work.Bottom - rect.Height));
         return rect;
     }
 
@@ -359,13 +371,13 @@ internal sealed class Program : Application
         else next.Offset(dx, dy);
         var screen = Forms.Screen.FromPoint(resizing ? original.Location : cursor);
         monitor = screen.DeviceName;
-        area = preferred = Fit(next, screen.WorkingArea);
-        Place();
+        area = preferred = resizing ? Fit(next, screen.WorkingArea) : ClampPosition(next, screen.WorkingArea);
+        Place(moveOnly: !resizing);
         ScheduleSettings();
     }
 
-    private void Place()
+    private void Place(bool moveOnly = false)
     {
-        if (host is { IsDisposed: false }) Desktop.Place(host.Handle, parent, area, icons);
+        if (host is { IsDisposed: false }) Desktop.Place(host.Handle, parent, area, icons, moveOnly);
     }
 }
