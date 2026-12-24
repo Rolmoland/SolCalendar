@@ -14,6 +14,7 @@ internal static class StorageChecks
     [STAThread]
     static void Main()
     {
+        RecurrenceChecks.Run();
         var path = Path.Combine(Path.GetTempPath(), $"calendar-check-{Guid.NewGuid():N}.db");
         var first = new DateTime(2026, 12, 31);
         var next = first.AddDays(1);

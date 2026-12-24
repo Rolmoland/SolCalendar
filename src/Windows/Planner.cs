@@ -6,11 +6,18 @@ using System.Windows.Media;
 namespace Calendar;
 
 internal enum Repeat { None, Daily, Weekly, Monthly, Yearly }
-internal enum Scope { One, Future, All }
+internal enum Scope { One, Future, All, StopToday }
+
+internal readonly record struct Schedule(int Interval, int Weekdays = 0, DateTime? Until = null)
+{
+    public static int Bit(DateTime day) => 1 << (int)day.DayOfWeek;
+    public static int MondayOffset(DateTime day) => ((int)day.DayOfWeek + 6) % 7;
+}
 
 internal record Entry(string Title, bool Done = false, Color? Ink = null, Repeat Repeat = Repeat.None)
 {
     public Guid Id { get; init; } = Guid.NewGuid();
+    public Schedule Plan { get; init; } = new(1);
     public Guid? MovedFromSeries { get; init; }
     public Guid SeriesId => MovedFromSeries ?? Id;
     public bool Blank => string.IsNullOrWhiteSpace(Title);
@@ -24,15 +31,20 @@ internal sealed class Planner
 {
     internal record Series(DateTime Start, DateTime? End, Entry Template)
     {
+        // A title or color edit splits the validity range, not the cadence.
+        public DateTime Anchor { get; init; } = Start;
         public bool Occurs(DateTime day)
         {
-            if (day < Start || day > End) return false;
+            var plan = Template.Plan;
+            if (day < Start || day > End || day > plan.Until) return false;
+            int elapsed = (day - Anchor).Days;
             return Template.Repeat switch
             {
-                Repeat.Daily => true,
-                Repeat.Weekly => day.DayOfWeek == Start.DayOfWeek,
-                Repeat.Monthly => day.Day == Math.Min(Start.Day, DateTime.DaysInMonth(day.Year, day.Month)),
-                Repeat.Yearly => day == Start.AddYears(day.Year - Start.Year),
+                Repeat.Daily => elapsed % plan.Interval == 0,
+                Repeat.Weekly => (elapsed + Schedule.MondayOffset(Anchor)) / 7 % plan.Interval == 0 &&
+                    ((plan.Weekdays == 0 ? Schedule.Bit(Anchor) : plan.Weekdays) & Schedule.Bit(day)) != 0,
+                Repeat.Monthly => day.Day == Math.Min(Anchor.Day, DateTime.DaysInMonth(day.Year, day.Month)),
+                Repeat.Yearly => day == Anchor.AddYears(day.Year - Anchor.Year),
                 _ => false
             };
         }
@@ -55,6 +67,9 @@ internal sealed class Planner
         this.store = store;
         state = store.Load();
     }
+
+    public DateTime AnchorFor(Entry task, DateTime date) => series.FirstOrDefault(s =>
+        s.Template.Id == task.SeriesId && s.Start <= date && !(s.End < date))?.Anchor ?? date;
 
     public Day Read(DateTime date)
     {
@@ -103,7 +118,7 @@ internal sealed class Planner
         var entry = rows[index];
         rows.RemoveAt(index);
         days[from] = day with { Lines = rows.ToArray() };
-        if (from != to && entry.Repeat != Repeat.None)
+        if (from != to && entry.Repeat != Repeat.None && entry.MovedFromSeries == null)
         {
             skipped.Add((from, entry.Id));
             entry = entry with { Id = Guid.NewGuid(), MovedFromSeries = entry.SeriesId };
@@ -125,41 +140,82 @@ internal sealed class Planner
 
     private void Apply(DateTime date, Day old, Day draft, Dictionary<Guid, Scope> scopes)
     {
+        days[date] = draft;
         foreach (var previous in old.Lines.Where(x => x.Repeat != Repeat.None))
         {
             var next = draft.Lines.FirstOrDefault(x => x.Id == previous.Id && !x.Blank);
-            if (next == null) skipped.Add((date, previous.Id));
-            if (!scopes.TryGetValue(previous.Id, out var scope) || scope == Scope.One) continue;
             var id = previous.SeriesId;
-            bool frequencyChanged = next != null && previous.Repeat != next.Repeat;
+            var scope = scopes.GetValueOrDefault(previous.Id);
+            if (scope == Scope.One)
+            {
+                if (next == null || next.Repeat == Repeat.None)
+                {
+                    if (previous.MovedFromSeries == null) skipped.Add((date, id));
+                    if (next != null) Detach(date, next);
+                }
+                continue;
+            }
+            var start = scope switch {
+                Scope.All => DateTime.MinValue, Scope.StopToday => DateTime.Today, _ => date };
+            if (date < start)
+            {
+                var rows = days[date].Lines.ToList();
+                rows.RemoveAll(x => x.Id == previous.Id);
+                rows.Insert(Math.Min(Array.IndexOf(old.Lines, previous), rows.Count), previous);
+                days[date] = days[date] with { Lines = rows.ToArray() };
+            }
+            bool frequencyChanged = next != null && (previous.Repeat != next.Repeat || previous.Plan != next.Plan);
+            bool cadenceChanged = next != null && (previous.Repeat != next.Repeat || previous.Plan.Interval != next.Plan.Interval
+                || previous.Plan.Weekdays != next.Plan.Weekdays);
+            var anchor = scope == Scope.All ? series.Where(s => s.Template.Id == id).Select(s => s.Start).DefaultIfEmpty(date).Min() : date;
             Entry Update(Entry x) => next == null ? x : x with {
                 Title = previous.Title == next.Title ? x.Title : next.Title,
                 Ink = previous.Ink == next.Ink ? x.Ink : next.Ink,
-                Repeat = frequencyChanged ? next.Repeat : x.Repeat };
-            foreach (var rule in series.Where(s => s.Template.Id == id).ToArray())
+                Repeat = frequencyChanged ? next.Repeat : x.Repeat,
+                Plan = frequencyChanged ? next.Plan : x.Plan };
+            for (int i = series.Count - 1; i >= 0; i--)
             {
-                if (scope == Scope.Future && rule.End < date) continue;
-                series.Remove(rule);
-                if (scope == Scope.Future && rule.Start < date)
-                    series.Add(rule with { End = date.AddDays(-1) });
-                if (next == null || next.Repeat == Repeat.None) continue;
-                var start = scope == Scope.Future && rule.Start < date ? date : rule.Start;
-                series.Add(new Series(start, rule.End, Update(rule.Template)));
+                var rule = series[i];
+                if (rule.Template.Id != id || rule.End < start) continue;
+                series.RemoveAt(i);
+                if (next != null && next.Repeat != Repeat.None)
+                    series.Insert(i, rule with { Start = rule.Start < start ? start : rule.Start,
+                        Anchor = cadenceChanged ? anchor : rule.Anchor, Template = Update(rule.Template) });
+                if (rule.Start < start) series.Insert(i, rule with { End = start.AddDays(-1) });
             }
+            if (next == null || next.Repeat == Repeat.None)
+                skipped.RemoveWhere(pair => pair.Item2 == id && pair.Item1 >= start);
+            if (next?.Repeat == Repeat.None) Detach(date, next);
             foreach (var (key, day) in days.ToArray())
             {
-                if (scope == Scope.Future && key < date) continue;
-                var lines = day.Lines.Where(x => x.SeriesId != id ||
-                    (next != null && (x.MovedFromSeries != null || !frequencyChanged || series.Any(s => s.Template.Id == id && s.Occurs(key)))))
-                    .Select(x => x.SeriesId == id ? Update(x) : x).ToArray();
-                days[key] = day with { Lines = lines };
+                if (key < start || !day.Lines.Any(x => x.SeriesId == id && !x.Blank)) continue;
+                var lines = day.Lines.Where(x => x.SeriesId != id || x.Blank ||
+                    (next != null && next.Repeat != Repeat.None && (x.MovedFromSeries != null || !frequencyChanged ||
+                        series.Any(s => s.Template.Id == id && s.Occurs(key)))))
+                    .Select(x => x.SeriesId == id && !x.Blank ? Update(x) : x).ToArray();
+                if (!lines.SequenceEqual(day.Lines)) days[key] = day with { Lines = lines };
             }
-            draft = draft with { Lines = draft.Lines.Where(x => x.SeriesId != id || next != null || x.Blank)
-                .Select(x => x.SeriesId == id && x.Id != previous.Id ? Update(x) : x).ToArray() };
         }
+        // A cleared recurring row can remain as whitespace, but no longer owns the series ID.
+        var cleared = old.Lines.Where(x => x.Repeat != Repeat.None).Select(x => x.Id).ToHashSet();
+        if (days[date].Lines.Any(x => x.Blank && cleared.Contains(x.Id)))
+            days[date] = days[date] with { Lines = days[date].Lines.Select(x =>
+                x.Blank && cleared.Contains(x.Id) ? new Entry("") : x).ToArray() };
         foreach (var row in draft.Lines.Where(x => x.Repeat != Repeat.None && !x.Blank))
+        {
             if (!old.Lines.Any(x => x.Id == row.Id && x.Repeat != Repeat.None))
-                series.Add(new Series(date, null, row with { Done = false }));
-        days[date] = draft;
+            {
+                var rule = new Series(date, null, row with { Done = false });
+                series.Add(rule);
+                if (!rule.Occurs(date)) days[date] = days[date] with { Lines = days[date].Lines.Where(x => x.Id != row.Id).ToArray() };
+            }
+        }
+    }
+
+    private void Detach(DateTime date, Entry task)
+    {
+        var day = days[date];
+        days[date] = day with { Lines = day.Lines.Select(x => x.Id == task.Id
+            ? task with { Id = Guid.NewGuid(), MovedFromSeries = null, Plan = new(1) } : x).ToArray() };
     }
 }

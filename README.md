@@ -13,18 +13,21 @@ Android 15 模拟器已验证桌面添加、编辑、勾选、滚动和切换时
 
 Android 工程在 `src/Android`。可用 JDK 17、Gradle 8.10.2、Android SDK 35 构建 `gradle assembleDebug`。本机测试包使用项目内 `.tools/build-android.ps1` 和本地工具链生成。
 
-## PC-1 · Windows 桌面日历
+## PC-2 · Windows 桌面日历
 
-PC-1 首次启动为空白日历，提交的任务、空行、颜色、排序、重复规则、打卡及跳过记录保存在程序目录的 `Data/Calendar.db`。窗口位置、大小、锁定和背景透明度也会恢复。撤销记录仅保留在当前会话。旧原型的内存数据和原版日程数据库需另行迁移。
+首次启动为空白日历，提交的任务、空行、颜色、排序、重复规则、打卡及跳过记录保存在程序目录的 `Data/Calendar.db`。窗口位置、大小、锁定和背景透明度也会恢复。撤销记录仅保留在当前会话。旧原型的内存数据和原版日程数据库需另行迁移。
+
+PC-2 使用独立目录。若要沿用 PC-1 的数据，请先从托盘退出程序，在 PC-2 首次运行前将 PC-1 的 `Data` 文件夹复制到 PC-2 目录。新版会自动升级副本，旧版无法打开升级后的数据库。保留原目录作为备份，不要覆盖已有数据。
 
 ## 启动和退出
 
-打开 `dist/Windows-PC1/Calendar.exe`，按 `Win+D` 查看桌面。需要 Windows 11 x64 和 .NET 8 Desktop Runtime。请使用可写目录。移动或手动备份时先从托盘退出，再连同 `Data` 一起保留整个目录。
+打开 `dist/Windows-PC2/Calendar.exe`，按 `Win+D` 查看桌面。需要 Windows 11 x64 和 .NET 8 Desktop Runtime。请使用可写目录。移动或手动备份时先从托盘退出，再连同 `Data` 一起保留整个目录。
 
 - 双击日期空白处新增，双击任务文字定位到对应行。Enter 换行，保存时自动清除顶部空行，保留任务之间和末尾的空行。清空文字即删除任务。
 - 底栏可划掉当前行、改文字颜色、设置日期背景、设置重复、撤销或删除。选中多行可批量划掉或改色。任务可在桌面日期格中拖动调序。
 - 顶部确认、Ctrl+Enter 或点窗外保存并关闭，Esc 放弃整个草稿。Ctrl+Z 在小窗内撤销草稿操作，在桌面日历内撤销最近 20 次提交。
-- 当前重复选项为每天、每周、每月和每年。指定星期、自定义间隔和截止日期尚未实现。
+- 点击循环按钮或右键「设置重复」，支持每 N 天、每 N 周多选星期、每月和每年。隔周以周一为一周起点。勾选截止日期时包含当天，不勾选则永久重复。按周新建时若当天不在所选星期内，从首个匹配日期开始显示。
+- 打卡只影响当前实例。修改和删除可选择仅当天、当天及之后或整个周期。删除时「从今天起停止重复」以系统今天为界，保留此前记录。跨日拖动只移动该条，目标日原有任务仍独立打卡。
 - 顶栏箭头翻月，Ctrl + 滚轮翻周。「今天」返回当前月。
 - 点击右上角锁图标解锁，拖动顶栏移动，拖动右下角调整尺寸。
 - 顶栏「背景透明度」默认 65%，0% 为实色，100% 接近全透明（保留 1/255 的背景以接收鼠标点击）。文字、网格和日期颜色单独显示。
@@ -35,7 +38,7 @@ PC-1 首次启动为空白日历，提交的任务、空行、颜色、排序、
 在仓库根目录执行，使用本机项目内已校验的 .NET 8.0.428 SDK。其他机器安装 .NET 8 SDK 后可将第一行的可执行路径替换为 `dotnet`。重新发布前请先退出原型。
 
 ```powershell
-.\.tools\sdk\dotnet.exe publish src/Windows/Calendar.csproj -c Release --self-contained false -o dist/Windows-PC1
+.\.tools\sdk\dotnet.exe publish src/Windows/Calendar.csproj -c Release --self-contained false -o dist/Windows-PC2
 .\.tools\sdk\dotnet.exe run --project tests/Calendar.StorageChecks -c Release
 ```
 

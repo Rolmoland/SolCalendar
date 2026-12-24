@@ -52,7 +52,22 @@ internal sealed class CalendarStore : IDisposable
                     """;
                 command.ExecuteNonQuery();
             }
-            else if (version != 1) throw new InvalidDataException($"无法读取数据库版本 {version}，请使用匹配的日历版本。");
+            else if (version is not (1 or 2)) throw new InvalidDataException($"无法读取数据库版本 {version}，请使用匹配的日历版本。");
+            if (version < 2)
+            {
+                command.CommandText = """
+                    ALTER TABLE rules ADD COLUMN step INTEGER NOT NULL DEFAULT 1 CHECK(step > 0);
+                    ALTER TABLE rules ADD COLUMN weekdays INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE rules ADD COLUMN until_day TEXT;
+                    ALTER TABLE rules ADD COLUMN anchor TEXT;
+                    UPDATE rules SET anchor=start_day;
+                    ALTER TABLE lines ADD COLUMN step INTEGER NOT NULL DEFAULT 1 CHECK(step > 0);
+                    ALTER TABLE lines ADD COLUMN weekdays INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE lines ADD COLUMN until_day TEXT;
+                    PRAGMA user_version=2;
+                    """;
+                command.ExecuteNonQuery();
+            }
             transaction.Commit();
         }
         catch
@@ -67,6 +82,8 @@ internal sealed class CalendarStore : IDisposable
     private static string Date(DateTime day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private static DateTime DayAt(SqliteDataReader row, int i) =>
         DateTime.ParseExact(row.GetString(i), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static Schedule PlanAt(SqliteDataReader row, int i) =>
+        new(row.GetInt32(i), row.GetInt32(i + 1), row.IsDBNull(i + 2) ? null : DayAt(row, i + 2));
     private static Color? ColorAt(SqliteDataReader row, int i) =>
         row.IsDBNull(i) ? null : (Color)ColorConverter.ConvertFromString(row.GetString(i));
 
@@ -107,7 +124,7 @@ internal sealed class CalendarStore : IDisposable
         var rules = new List<Planner.Series>();
         var skipped = new HashSet<(DateTime, Guid)>();
         command.CommandText = """
-            SELECT d.day,d.background,l.id,l.title,l.done,l.ink,l.frequency,l.moved_from
+            SELECT d.day,d.background,l.id,l.title,l.done,l.ink,l.frequency,l.moved_from,l.step,l.weekdays,l.until_day
             FROM days d LEFT JOIN lines l ON d.day=l.day ORDER BY d.day,l.position
             """;
         using (var row = command.ExecuteReader())
@@ -126,14 +143,15 @@ internal sealed class CalendarStore : IDisposable
                     background = ColorAt(row, 1);
                 }
                 if (!row.IsDBNull(2)) lines.Add(new Entry(row.GetString(3), row.GetBoolean(4), ColorAt(row, 5), (Repeat)row.GetInt32(6))
-                    { Id = row.GetGuid(2), MovedFromSeries = row.IsDBNull(7) ? null : row.GetGuid(7) });
+                    { Id = row.GetGuid(2), MovedFromSeries = row.IsDBNull(7) ? null : row.GetGuid(7), Plan = PlanAt(row, 8) });
             }
             if (current.HasValue) days[current.Value] = new(lines.ToArray(), background);
         }
-        command.CommandText = "SELECT start_day,end_day,id,title,ink,frequency FROM rules ORDER BY position";
+        command.CommandText = "SELECT start_day,end_day,id,title,ink,frequency,step,weekdays,until_day,anchor FROM rules ORDER BY position";
         using (var row = command.ExecuteReader())
             while (row.Read()) rules.Add(new(DayAt(row, 0), row.IsDBNull(1) ? null : DayAt(row, 1),
-                new Entry(row.GetString(3), false, ColorAt(row, 4), (Repeat)row.GetInt32(5)) { Id = row.GetGuid(2) }));
+                new Entry(row.GetString(3), false, ColorAt(row, 4), (Repeat)row.GetInt32(5))
+                    { Id = row.GetGuid(2), Plan = PlanAt(row, 6) }) { Anchor = DayAt(row, 9) });
         command.CommandText = "SELECT day,id FROM skipped";
         using (var row = command.ExecuteReader())
             while (row.Read()) skipped.Add((DayAt(row, 0), row.GetGuid(1)));
@@ -161,8 +179,9 @@ internal sealed class CalendarStore : IDisposable
             for (int i = 0; i < day.Lines.Length; i++)
             {
                 var line = day.Lines[i];
-                Execute(command, "INSERT INTO lines VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7)", key, i,
-                    line.Id, line.Title, line.Done, line.Ink?.ToString(), (int)line.Repeat, line.MovedFromSeries);
+                Execute(command, "INSERT INTO lines VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10)", key, i,
+                    line.Id, line.Title, line.Done, line.Ink?.ToString(), (int)line.Repeat, line.MovedFromSeries,
+                    line.Plan.Interval, line.Plan.Weekdays, line.Plan.Until is DateTime end ? Date(end) : null);
             }
         }
         if (!before.Rules.SequenceEqual(after.Rules))
@@ -172,8 +191,9 @@ internal sealed class CalendarStore : IDisposable
             {
                 var rule = after.Rules[i];
                 var task = rule.Template;
-                Execute(command, "INSERT INTO rules VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)", i, Date(rule.Start),
-                    rule.End.HasValue ? Date(rule.End.Value) : null, task.Id, task.Title, task.Ink?.ToString(), (int)task.Repeat);
+                Execute(command, "INSERT INTO rules VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10)", i, Date(rule.Start),
+                    rule.End.HasValue ? Date(rule.End.Value) : null, task.Id, task.Title, task.Ink?.ToString(), (int)task.Repeat,
+                    task.Plan.Interval, task.Plan.Weekdays, task.Plan.Until is DateTime end ? Date(end) : null, Date(rule.Anchor));
             }
         }
         foreach (var (date, id) in before.Skipped.Except(after.Skipped))

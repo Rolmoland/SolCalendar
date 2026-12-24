@@ -104,7 +104,7 @@ public partial class DayEditor : Window
             var changed = lines.FirstOrDefault(x => x.Id == row.Id && !x.Blank);
             if (changed != null && changed with { Done = row.Done } == row) continue;
             prompting = true;
-            var scope = PickScope(row, changed == null, changed?.Repeat != row.Repeat);
+            var scope = PickScope(row, changed == null, changed?.Repeat != row.Repeat || changed.Plan != row.Plan);
             prompting = false;
             if (scope == null) { Activate(); Input.Focus(); return false; }
             scopes[row.Id] = scope.Value;
@@ -126,16 +126,23 @@ public partial class DayEditor : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         panel.Children.Add(new TextBlock { Text = row.Title, TextTrimming = TextTrimming.CharacterEllipsis });
         Scope? result = null;
-        foreach (var (label, scope) in new[] { ("仅当天", Scope.One), ("当天及之后", Scope.Future), ("整个重复周期", Scope.All) })
+        var choices = new List<(string, Scope)> { ("仅当天", Scope.One), ("当天及之后", Scope.Future), ("整个重复周期", Scope.All) };
+        if (deleting)
         {
-            var button = new Button { Content = label, Height = 32, Margin = new Thickness(0, 7, 0, 0), IsDefault = scope == Scope.Future };
+            if (date == DateTime.Today) choices.RemoveAt(1);
+            choices.Insert(0, ("从今天起停止重复（推荐）", Scope.StopToday));
+        }
+        foreach (var (label, scope) in choices)
+        {
+            var button = new Button { Content = label, Height = 32, Margin = new Thickness(0, 7, 0, 0),
+                IsDefault = scope == (deleting ? Scope.StopToday : Scope.Future) };
             button.Click += (_, _) =>
             {
                 if (deleting && scope == Scope.All && MessageBox.Show(dialog, "将同时删除历史打卡记录，确定删除整个周期？",
-                    "删除重复任务", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+                    "删除重复任务", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
                 if (!deleting && frequencyChanged && scope == Scope.All && MessageBox.Show(dialog,
                     "将重新计算整个周期，不再匹配的历史打卡会被移除。继续吗？", "修改重复规则",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+                    MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
                 result = scope;
                 dialog.Close();
             };
@@ -338,15 +345,16 @@ public partial class DayEditor : Window
     private void ChooseRepeat(object? sender = null, RoutedEventArgs? e = null)
     {
         int index = Current;
-        var panel = Choices("repeat", 5);
-        string[] labels = ["不重复", "每天", "每周", "每月", "每年"];
-        foreach (var rule in Enum.GetValues<Repeat>())
+        var task = draft.Lines[index];
+        if (task.Blank) return;
+        Options.Visibility = Visibility.Collapsed;
+        prompting = true;
+        try
         {
-            var button = new Button { Content = labels[(int)rule], ToolTip = labels[(int)rule], Width = 56,
-                FontFamily = FontFamily, FontSize = 13, Foreground = rule == draft.Lines[index].Repeat ? Accent : Brushes.Black };
-            button.Click += (_, _) => Modify([index], x => x with { Repeat = rule });
-            panel.Children.Add(button);
+            var dialog = new RepeatDialog(task, date, planner.AnchorFor(task, date)) { Owner = this };
+            if (dialog.ShowDialog() == true) Modify([index], _ => dialog.Result);
         }
+        finally { prompting = false; Input.Focus(); }
     }
 
     private void QueueRepeatMarkers()

@@ -151,7 +151,7 @@ public partial class Board : UserControl
         {
             int index = IndexAt(e.GetPosition(list));
             selected = (date, index);
-            dragStart = index >= 0 ? e.GetPosition(this) : null;
+            dragStart = index >= 0 && !string.IsNullOrWhiteSpace(((TextBlock)list.Children[index]).Text) ? e.GetPosition(this) : null;
             if (e.ClickCount != 2) return;
             e.Handled = true;
             dragStart = null;
@@ -168,9 +168,9 @@ public partial class Board : UserControl
         cell.Drop += (_, e) =>
         {
             if (e.Data.GetData(typeof((DateTime, int))) is not ValueTuple<DateTime, int> source) return;
-            int position = IndexAt(e.GetPosition(list));
-            if (!Program.TryWrite(() => planner.Move(source.Item1, source.Item2, date,
-                position < 0 ? planner.Read(date).Lines.Length : position))) return;
+            int position = DropPosition(list, e.GetPosition(list).Y, source.Item1 == date ? source.Item2 : -1);
+            if (source.Item1 == date && position == source.Item2) return;
+            if (!Program.TryWrite(() => planner.Move(source.Item1, source.Item2, date, position))) return;
             Draw();
         };
         cell.PreviewMouseRightButtonDown += (_, e) =>
@@ -207,6 +207,17 @@ public partial class Board : UserControl
             Add("日期背景色", () => Open(cell, date, index, Tool.Paper));
             menu.IsOpen = true;
         };
+    }
+
+    internal static int DropPosition(StackPanel list, double y, int sourceIndex)
+    {
+        int position = 0;
+        foreach (UIElement row in list.Children)
+        {
+            if (y < row.TranslatePoint(new Point(0, row.RenderSize.Height / 2), list).Y) break;
+            position++;
+        }
+        return sourceIndex >= 0 && sourceIndex < position ? position - 1 : position;
     }
 
     private void Open(Border anchor, DateTime date, int index, Tool tool = Tool.Text)
