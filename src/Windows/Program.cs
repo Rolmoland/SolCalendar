@@ -35,16 +35,28 @@ internal sealed class Program : Application
     private static readonly Backups Archives = new(Path.Combine(AppContext.BaseDirectory, "Data", "Backups"));
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        bool migrate = args is ["--migrate"];
         using var mutex = new Mutex(true, @"Local\Calendar.Desktop.Editor", out bool first);
-        if (!first) return;
+        if (!first)
+        {
+            if (migrate) Forms.MessageBox.Show("日历已在运行，请从设置进入「迁移原版日历清单」。", "日程迁移");
+            return;
+        }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log(e.ExceptionObject.ToString()!);
         System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         var path = Path.Combine(AppContext.BaseDirectory, "Data", "Calendar.db");
         try
         {
             using var database = new CalendarStore(path, Archives);
+            if (migrate)
+            {
+                var app = new Application();
+                var planner = new Planner(database);
+                app.Run(new MigrationDialog(database.ReadSettings(), backup => planner.Restore(backup, migration: true)));
+                return;
+            }
             new Program(database).Run();
         }
         catch (Exception error)
@@ -209,14 +221,21 @@ internal sealed class Program : Application
             return true;
         });
         board.IsHitTestVisible = false;
-        bool openBackups;
+        bool openBackups, openMigration;
         try
         {
             settingsDialog.ShowDialog();
             openBackups = settingsDialog.OpenBackups;
+            openMigration = settingsDialog.OpenMigration;
         }
         finally { board.IsHitTestVisible = true; settingsDialog = null; }
         if (openBackups) OpenBackups();
+        if (openMigration)
+        {
+            board.IsHitTestVisible = false;
+            try { new MigrationDialog(CurrentSettings(), board.Migrate).ShowDialog(); }
+            finally { board.IsHitTestVisible = true; }
+        }
     }
 
     private void OpenBackups()

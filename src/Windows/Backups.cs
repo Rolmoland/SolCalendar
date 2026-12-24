@@ -81,7 +81,15 @@ internal record Backup(string Format, DateTimeOffset Created, DesktopSettings De
         TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { info =>
         {
             foreach (var property in info.Properties)
-                if (property.Set != null) property.IsRequired = true;
+            {
+                if (info.Type == typeof(Day) && property.Name is nameof(Day.OriginalCreatedMs) or nameof(Day.OriginalModifiedMs))
+                {
+                    property.ShouldSerialize = (_, value) => value != null;
+                    continue;
+                }
+                if (property.Set != null)
+                    property.IsRequired = true;
+            }
         } } },
         Converters = { new ColorJson(), new DayJson() }
     };

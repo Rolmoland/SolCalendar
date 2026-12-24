@@ -27,6 +27,8 @@ internal record Entry(string Title, bool Done = false, Color? Ink = null, Repeat
 
 internal record Day(Entry[] Lines, Color? Background = null)
 {
+    public long? OriginalCreatedMs { get; init; }
+    public long? OriginalModifiedMs { get; init; }
     public Day WithoutBlankLines() => Lines.Any(line => line.Blank)
         ? this with { Lines = Lines.Where(line => !line.Blank).ToArray() } : this;
 }
@@ -107,10 +109,10 @@ internal sealed class Planner
 
     internal Backup Snapshot() => Backup.Create(state, store.ReadSettings());
 
-    internal void Restore(Backup backup)
+    internal void Restore(Backup backup, bool migration = false)
     {
         var replacement = backup.ToState();
-        store.Write(state, replacement, backup.Desktop);
+        store.Write(state, replacement, backup.Desktop, migration);
         state = replacement;
         history.Clear();
     }
@@ -170,7 +172,7 @@ internal sealed class Planner
 
     private void Apply(DateTime date, Day old, Day draft, Dictionary<Guid, Scope> scopes)
     {
-        days[date] = draft;
+        days[date] = draft with { OriginalCreatedMs = old.OriginalCreatedMs, OriginalModifiedMs = old.OriginalModifiedMs };
         foreach (var previous in old.Lines.Where(x => x.Repeat != Repeat.None))
         {
             var next = draft.Lines.FirstOrDefault(x => x.Id == previous.Id);

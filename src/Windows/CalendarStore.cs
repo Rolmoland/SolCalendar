@@ -78,6 +78,8 @@ internal sealed class CalendarStore : IDisposable
                 command.ExecuteNonQuery();
             }
             command.CommandText = """
+                CREATE TABLE IF NOT EXISTS original_dates(day TEXT PRIMARY KEY REFERENCES days(day) ON DELETE CASCADE,
+                    created_ms INTEGER, modified_ms INTEGER);
                 CREATE TABLE IF NOT EXISTS restore_status(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), date_size INTEGER,
                     task_size INTEGER, spacing INTEGER, sunday INTEGER, fade INTEGER, text_color TEXT, grid_color TEXT, background TEXT);
@@ -192,6 +194,14 @@ internal sealed class CalendarStore : IDisposable
             }
             if (current.HasValue) days[current.Value] = new(lines.ToArray(), background);
         }
+        command.CommandText = "SELECT day,created_ms,modified_ms FROM original_dates";
+        using (var row = command.ExecuteReader())
+            while (row.Read())
+            {
+                var date = DayAt(row, 0);
+                days[date] = days[date] with { OriginalCreatedMs = row.IsDBNull(1) ? null : row.GetInt64(1),
+                    OriginalModifiedMs = row.IsDBNull(2) ? null : row.GetInt64(2) };
+            }
         command.CommandText = "SELECT start_day,end_day,id,title,ink,frequency,step,weekdays,until_day,anchor FROM rules ORDER BY position";
         using (var row = command.ExecuteReader())
             while (row.Read()) rules.Add(new(DayAt(row, 0), row.IsDBNull(1) ? null : DayAt(row, 1),
@@ -204,7 +214,7 @@ internal sealed class CalendarStore : IDisposable
         return new(days, rules, skipped);
     }
 
-    public void Write(Planner.State before, Planner.State after, DesktopSettings? restore = null)
+    public void Write(Planner.State before, Planner.State after, DesktopSettings? restore = null, bool migration = false)
     {
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
@@ -219,8 +229,11 @@ internal sealed class CalendarStore : IDisposable
         {
             if (backups == null) throw new InvalidDataException("未配置恢复前备份目录。");
             backups.BeforeRestore(Snapshot());
-            WriteSettings(command, restore);
-            Execute(command, "INSERT OR REPLACE INTO restore_status VALUES(1,1)");
+            if (!migration)
+            {
+                WriteSettings(command, restore);
+                Execute(command, "INSERT OR REPLACE INTO restore_status VALUES(1,1)");
+            }
         }
 
         foreach (var date in before.Days.Keys.Union(after.Days.Keys))
@@ -231,6 +244,8 @@ internal sealed class CalendarStore : IDisposable
             Execute(command, "DELETE FROM days WHERE day=@p0", key);
             if (day == null || (day.Lines.Length == 0 && day.Background == null)) continue;
             Execute(command, "INSERT INTO days VALUES(@p0,@p1)", key, day.Background?.ToString());
+            if (day.OriginalCreatedMs != null || day.OriginalModifiedMs != null)
+                Execute(command, "INSERT INTO original_dates VALUES(@p0,@p1,@p2)", key, day.OriginalCreatedMs, day.OriginalModifiedMs);
             for (int i = 0; i < day.Lines.Length; i++)
             {
                 var line = day.Lines[i];

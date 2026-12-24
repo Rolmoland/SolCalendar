@@ -1,5 +1,5 @@
 <Window x:Class="Calendar.SettingsDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="桌面日历设置" Width="424" Height="572"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="桌面日历设置" Width="424" Height="616"
  MinWidth="410" MinHeight="320" WindowStartupLocation="CenterScreen" Background="White" FontFamily="Microsoft YaHei UI"
  FontSize="13" Foreground="#202629" UseLayoutRounding="True">
  <Window.Resources>
@@ -14,10 +14,13 @@
  <DockPanel Margin="20,12,20,16">
   <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0" LastChildFill="False">
    <Button Content="恢复默认外观" Width="104" Click="Reset"/>
-   <Button Content="备份与恢复" Width="90" Margin="6,0,0,0" Click="Backups"/>
    <Button DockPanel.Dock="Right" Content="保存" Width="78" Background="#00775C" Foreground="White" BorderThickness="0" IsDefault="True" Click="Save"/>
    <Button DockPanel.Dock="Right" Content="取消" Width="76" Margin="0,0,8,0" IsCancel="True"/>
   </DockPanel>
+  <UniformGrid DockPanel.Dock="Bottom" Rows="1" Margin="0,12,0,0">
+   <Button Content="备份与恢复" Margin="0,0,4,0" Click="Backups"/>
+   <Button x:Name="Migration" Content="迁移原版日历清单" Margin="4,0,0,0" Click="Backups"/>
+  </UniformGrid>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Margin="0,0,6,0">
     <TextBlock Text="日历外观" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,6"/>

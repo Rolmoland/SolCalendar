@@ -13,7 +13,7 @@ Android 15 模拟器已验证桌面添加、编辑、勾选、滚动和切换时
 
 Android 工程在 `src/Android`。可用 JDK 17、Gradle 8.10.2、Android SDK 35 构建 `gradle assembleDebug`。本机测试包使用项目内 `.tools/build-android.ps1` 和本地工具链生成。
 
-## PC-5 · Windows 桌面日历
+## PC-6 · Windows 桌面日历
 
 首次启动为空白日历，提交的任务、颜色、排序、重复规则、打卡及跳过记录保存在程序目录的 `Data/Calendar.db`。窗口位置、大小、锁定和背景透明度也会恢复。撤销记录仅保留在当前会话。旧原型的内存数据和原版日程数据库需另行迁移。
 
@@ -21,7 +21,7 @@ Android 工程在 `src/Android`。可用 JDK 17、Gradle 8.10.2、Android SDK 35
 
 ## 启动和退出
 
-打开 `dist/Windows-PC5/Calendar.exe`，按 `Win+D` 查看桌面。需要 Windows 11 x64 和 .NET 8 Desktop Runtime。请使用可写目录。移动整个目录前请先从托盘退出，并连同 `Data` 一起保留。
+打开 `dist/Windows-PC6/Calendar.exe`，按 `Win+D` 查看桌面。需要 Windows 11 x64 和 .NET 8 Desktop Runtime。请使用可写目录。移动整个目录前请先从托盘退出，并连同 `Data` 一起保留。
 
 - 双击日期空白处新增，双击任务文字定位到对应行。Enter 换行，编辑时允许留空，保存时清除所有空行和仅含空白字符的行。清空文字即删除任务。首次打开旧版日历库时会自动清理已保存的空行。
 - 底栏可划掉当前行、改文字颜色、设置日期背景、设置重复、撤销或删除。选中多行可批量划掉或改色。任务可在桌面日期格中拖动调序。
@@ -34,6 +34,14 @@ Android 工程在 `src/Android`。可用 JDK 17、Gradle 8.10.2、Android SDK 35
 - 「背景透明度」默认 65%，100% 时保留微量背景以接收点击。「整体透明度」默认 0%，最高 90%，文字和网格也会随之变淡。
 - 在设置中选择显示器并保存。首选屏断开时暂用主屏，重新接入后恢复原位置。勾选「登录 Windows 时自动启动」保存后，仅当前用户生效。更换程序目录前先关闭自启，再在新版中开启。
 - 右击通知区域的「桌面日历」图标，可恢复位置、重新挂接或退出。图标可能位于隐藏图标菜单中。
+
+## 从原版日历清单迁移
+
+在「设置 → 迁移原版日历清单」中选择原版导出的 `.db`。也可退出桌面日历后，在程序目录用 PowerShell 执行 `./Calendar.exe --migrate`，仅启动迁移窗口。目标是该程序目录的 `Data/Calendar.db`。
+
+1. 预解析只读打开源库，按日记录和事件记录统计。空白且无背景的日期、非启用事件会跳过。异常记录原文和原因另存到 `Data/MigrationReports`，其中可能包含私人日程。
+2. 对照原版选择匹配的背景色样。文字色按标签读取，不受这个选项影响。重复规则外的历史打卡保留为当天已完成的普通任务，不延长规则。
+3. 点击「覆盖电脑日程」并再次确认。程序先保存 `Data/Backups/restore-*.json`，再全量替换电脑日程，不合并、不改变桌面设置、不触发手机恢复。写入失败则回滚。
 
 ## 备份与恢复
 
@@ -50,7 +58,7 @@ Android 工程在 `src/Android`。可用 JDK 17、Gradle 8.10.2、Android SDK 35
 在仓库根目录执行，使用本机项目内已校验的 .NET 8.0.428 SDK。其他机器安装 .NET 8 SDK 后可将第一行的可执行路径替换为 `dotnet`。重新发布前请先退出原型。
 
 ```powershell
-.\.tools\sdk\dotnet.exe publish src/Windows/Calendar.csproj -c Release --self-contained false -o dist/Windows-PC5
+.\.tools\sdk\dotnet.exe publish src/Windows/Calendar.csproj -c Release --self-contained false -o dist/Windows-PC6
 .\.tools\sdk\dotnet.exe run --project tests/Calendar.StorageChecks -c Release
 ```
 

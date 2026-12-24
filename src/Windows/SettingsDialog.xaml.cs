@@ -16,6 +16,7 @@ public partial class SettingsDialog : Window
     private readonly int originalMonitor;
     private readonly bool originalStartup;
     internal bool OpenBackups { get; private set; }
+    internal bool OpenMigration { get; private set; }
 
     internal SettingsDialog(Board board, DesktopSettings initial, bool startup, Func<DesktopSettings, bool, bool> save)
     {
@@ -100,19 +101,24 @@ public partial class SettingsDialog : Window
         if (style != initial.Style || Glass.Value != initial.Transparency || Locked.IsChecked != initial.Locked ||
             Monitor.SelectedIndex != originalMonitor || AutoStart.IsChecked != originalStartup)
         {
-            var action = MessageBox.Show(this, "进入备份前保存本次设置？", "备份与恢复", MessageBoxButton.YesNoCancel,
+            var action = MessageBox.Show(this, "继续前保存本次设置？", "桌面日历设置", MessageBoxButton.YesNoCancel,
                 MessageBoxImage.Question, MessageBoxResult.Cancel);
             if (action == MessageBoxResult.Cancel) return;
             if (action == MessageBoxResult.Yes)
             {
-                OpenBackups = true;
                 Save(sender, e);
-                if (DialogResult != true) OpenBackups = false;
+                if (DialogResult == true) SelectTool(sender);
                 return;
             }
         }
-        OpenBackups = true;
+        SelectTool(sender);
         DialogResult = false;
+    }
+
+    private void SelectTool(object sender)
+    {
+        OpenMigration = sender == Migration;
+        OpenBackups = !OpenMigration;
     }
 
     private void Save(object sender, RoutedEventArgs e)

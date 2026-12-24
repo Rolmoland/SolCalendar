@@ -256,6 +256,13 @@ public partial class Board : UserControl
 
     internal Backup Snapshot() => planner.Snapshot();
 
+    internal void Migrate(Backup backup)
+    {
+        planner.Restore(backup, migration: true);
+        clipboard = null;
+        Draw();
+    }
+
     internal void Restore(Backup backup)
     {
         planner.Restore(backup);
